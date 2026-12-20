@@ -1,0 +1,551 @@
+{
+  "name": "Reputation & Feedback Intelligence Engine",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Reputation & Feedback Intelligence Engine\n**Built by Aisha Imam**\n\nEvery new customer review in Airtable is scored by Gemini for sentiment, urgency and topic, written back to Airtable, and escalated to the location manager on Telegram when it is negative or urgent. A second branch sends the owner a weekly scorecard per location.\n\n**Setup:** create the 4 credentials, paste your Airtable base ID into the Airtable nodes, and set the owner chat ID + model in **Config**.",
+        "height": 260,
+        "width": 1460,
+        "color": "5"
+      },
+      "id": "99c3efae-a724-405b-901a-a5144e0ea6d3",
+      "name": "Note: Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -420
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "airtableTokenApi",
+        "baseId": {
+          "__rl": true,
+          "value": "appREPLACE_BASE_ID",
+          "mode": "id"
+        },
+        "tableId": {
+          "__rl": true,
+          "value": "Feedback",
+          "mode": "id"
+        },
+        "triggerField": "Submitted",
+        "downloadFieldNames": "",
+        "additionalFields": {
+          "fields": "Feedback ID,Rating,Comment,Location Name,Manager Chat ID,Customer Name,Job ID"
+        },
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        }
+      },
+      "id": "6436d036-fdcc-49c7-beca-3d4b4afee9ab",
+      "name": "New Feedback (Airtable)",
+      "type": "n8n-nodes-base.airtableTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REPLACE",
+          "name": "Airtable account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Central settings: edit here, not inside other nodes.\nreturn [{\n  json: {\n    geminiModel: 'gemini-2.5-flash',\n    ownerChatId: 'REPLACE_OWNER_TELEGRAM_CHAT_ID',\n    alertRatingAtOrBelow: 2,      // ratings this low always alert\n    alertUrgency: ['High'],       // AI urgency levels that alert\n    topics: ['Wait time', 'Price', 'Quality of work', 'Staff attitude', 'Communication', 'Cleanliness', 'Other'],\n  }\n}];"
+      },
+      "id": "80f2c3f1-8c49-4c43-81f7-19e596402cd1",
+      "name": "Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flatten each Airtable record and build the Gemini prompt.\nconst cfg = $('Config').first().json;\nreturn $('New Feedback (Airtable)').all().map(item => {\n  const f = item.json.fields || {};\n  const first = v => Array.isArray(v) ? v[0] : v;\n  const record = {\n    recordId: item.json.id,\n    feedbackId: f['Feedback ID'],\n    rating: Number(f['Rating'] || 0),\n    comment: (f['Comment'] || '').trim(),\n    location: first(f['Location Name']) || 'Unknown location',\n    managerChatId: first(f['Manager Chat ID']) || cfg.ownerChatId,\n    customer: first(f['Customer Name']) || 'Customer',\n    jobId: first(f['Job ID']) || '',\n  };\n  record.prompt = `You analyse customer feedback for a multi-location car care business.\nReturn ONLY valid JSON with these keys:\n- sentiment: \"Positive\" | \"Neutral\" | \"Negative\"\n- sentimentScore: number from -1 (very negative) to 1 (very positive)\n- urgency: \"Low\" | \"Medium\" | \"High\"  (High = safety issue, damage to vehicle, threat to leave or post publicly, or rating 1)\n- topic: one of ${JSON.stringify(cfg.topics)}\n- summary: one sentence, max 20 words\n- suggestedReply: a warm, specific 2-3 sentence reply from the location manager. Never promise refunds.\n\nStar rating: ${record.rating}/5\nLocation: ${record.location}\nComment: \"${record.comment || '(no comment left)'}\"`;\n  return { json: record };\n});"
+      },
+      "id": "142c617a-4b18-4634-9f3c-ecdce386f7e2",
+      "name": "Prepare Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $('Config').first().json.geminiModel }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $json.prompt }] }], generationConfig: { temperature: 0.2, responseMimeType: 'application/json' } }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "d06c834a-c2ff-4170-9f9e-7d6c24a3c020",
+      "name": "Gemini: Score Feedback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE",
+          "name": "Gemini API key (x-goog-api-key)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Gemini's answer safely. If anything is off, flag for human review instead of failing silently.\nconst cfg = $('Config').first().json;\nconst inputs = $('Prepare Prompt').all();\nreturn $input.all().map((item, i) => {\n  const rec = inputs[i].json;\n  let ai = null, error = '';\n  try {\n    const text = item.json.candidates[0].content.parts[0].text;\n    ai = JSON.parse(text.replace(/```json|```/g, '').trim());\n  } catch (e) { error = 'Could not parse AI response'; }\n\n  const valid = ai && ['Positive','Neutral','Negative'].includes(ai.sentiment)\n    && ['Low','Medium','High'].includes(ai.urgency);\n  if (!valid) {\n    ai = { sentiment: 'Neutral', sentimentScore: 0, urgency: 'High',\n           topic: 'Other', summary: 'AI scoring failed - needs human review', suggestedReply: '' };\n    error = error || 'AI response missing required fields';\n  }\n  if (!cfg.topics.includes(ai.topic)) ai.topic = 'Other';\n  const score = Math.max(-1, Math.min(1, Number(ai.sentimentScore) || 0));\n\n  const needsAlert = rec.rating <= cfg.alertRatingAtOrBelow\n    || cfg.alertUrgency.includes(ai.urgency)\n    || ai.sentiment === 'Negative' || !!error;\n\n  return { json: { ...rec, ...ai, sentimentScore: score, needsAlert,\n                   reviewNote: error, scoredAt: new Date().toISOString() } };\n});"
+      },
+      "id": "7e35114e-5833-41b6-bade-ac4e925e1a01",
+      "name": "Parse & Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "appREPLACE_BASE_ID",
+          "mode": "id",
+          "cachedResultName": "Reputation Engine"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Feedback",
+          "mode": "name",
+          "cachedResultName": "Feedback"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.recordId }}",
+            "Sentiment": "={{ $json.sentiment }}",
+            "Sentiment Score": "={{ $json.sentimentScore }}",
+            "Urgency": "={{ $json.urgency }}",
+            "Topic": "={{ $json.topic }}",
+            "AI Summary": "={{ $json.summary }}",
+            "Suggested Reply": "={{ $json.suggestedReply }}",
+            "Review Note": "={{ $json.reviewNote }}",
+            "Scored At": "={{ $json.scoredAt }}"
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {
+          "typecast": true
+        }
+      },
+      "id": "65239c6d-0880-448a-bf00-7b50ba5cd6f1",
+      "name": "Save Scores to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REPLACE",
+          "name": "Airtable account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "e8ecf14a-67eb-421e-b2f5-5847a577f44d",
+              "leftValue": "={{ $('Parse & Validate').item.json.needsAlert }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "52bbde5f-8ca4-419c-b53b-35679d21bfa4",
+      "name": "Needs Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Parse & Validate').item.json.managerChatId }}",
+        "text": "=🚨 *Feedback alert - {{ $('Parse & Validate').item.json.location }}*\n\n⭐ Rating: {{ $('Parse & Validate').item.json.rating }}/5\n😟 Sentiment: {{ $('Parse & Validate').item.json.sentiment }} | Urgency: {{ $('Parse & Validate').item.json.urgency }}\n🏷 Topic: {{ $('Parse & Validate').item.json.topic }}\n👤 {{ $('Parse & Validate').item.json.customer }} (job {{ $('Parse & Validate').item.json.jobId }})\n\n💬 \"{{ $('Parse & Validate').item.json.comment }}\"\n\n📝 Summary: {{ $('Parse & Validate').item.json.summary }}\n\n✍️ Suggested reply:\n{{ $('Parse & Validate').item.json.suggestedReply }}{{ $('Parse & Validate').item.json.reviewNote ? '\\n\\n⚠️ ' + $('Parse & Validate').item.json.reviewNote : '' }}",
+        "additionalFields": {
+          "parse_mode": "Markdown",
+          "appendAttribution": false
+        }
+      },
+      "id": "310960c2-12f1-4cb6-9f18-cbb577045d34",
+      "name": "Alert Manager (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        -100
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE",
+          "name": "Telegram bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "appREPLACE_BASE_ID",
+          "mode": "id",
+          "cachedResultName": "Reputation Engine"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Feedback",
+          "mode": "name",
+          "cachedResultName": "Feedback"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $('Parse & Validate').item.json.recordId }}",
+            "Alert Sent": true
+          },
+          "matchingColumns": [
+            "id"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "d4cbe2f0-216c-4c60-8c03-e188a875880e",
+      "name": "Mark Alert Sent",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        1760,
+        -100
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REPLACE",
+          "name": "Airtable account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "### Weekly scorecard\nEvery Monday 8am: pulls the last 7 days of feedback, calculates per-location stats and sends the owner one Telegram summary.",
+        "height": 420,
+        "width": 1240,
+        "color": "7"
+      },
+      "id": "f74d3fb3-632a-4c4b-be9f-7392b09d1d15",
+      "name": "Note: Weekly",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "4ea33d72-7410-4def-9c95-dcf0f6bde502",
+      "name": "Every Monday 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Central settings: edit here, not inside other nodes.\nreturn [{\n  json: {\n    geminiModel: 'gemini-2.5-flash',\n    ownerChatId: 'REPLACE_OWNER_TELEGRAM_CHAT_ID',\n    alertRatingAtOrBelow: 2,      // ratings this low always alert\n    alertUrgency: ['High'],       // AI urgency levels that alert\n    topics: ['Wait time', 'Price', 'Quality of work', 'Staff attitude', 'Communication', 'Cleanliness', 'Other'],\n  }\n}];"
+      },
+      "id": "3c1e48ae-8010-42b5-bab7-8be996bfe2e5",
+      "name": "Config (weekly)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "appREPLACE_BASE_ID",
+          "mode": "id",
+          "cachedResultName": "Reputation Engine"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Feedback",
+          "mode": "name",
+          "cachedResultName": "Feedback"
+        },
+        "filterByFormula": "IS_AFTER({Submitted}, DATEADD(TODAY(), -7, 'days'))",
+        "returnAll": true,
+        "options": {}
+      },
+      "id": "d4d6b390-9c01-4fc6-8ca2-eb118d947a1c",
+      "name": "Get Last 7 Days",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        440,
+        400
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "REPLACE",
+          "name": "Airtable account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build one scorecard per location.\nconst rows = $input.all().map(i => i.json).filter(r => r.id);\nconst cfg = $('Config (weekly)').first().json;\nif (!rows.length) {\n  return [{ json: { chatId: cfg.ownerChatId, text: '📊 Weekly feedback scorecard\\n\\nNo feedback received in the last 7 days.' } }];\n}\nconst first = v => Array.isArray(v) ? v[0] : v;\nconst byLoc = {};\nfor (const r of rows) {\n  const loc = first(r['Location Name']) || 'Unknown';\n  (byLoc[loc] ||= []).push(r);\n}\nconst lines = Object.entries(byLoc)\n  .map(([loc, list]) => {\n    const n = list.length;\n    const avg = list.reduce((s, r) => s + Number(r['Rating'] || 0), 0) / n;\n    const neg = list.filter(r => r['Sentiment'] === 'Negative').length;\n    const topics = {};\n    list.forEach(r => { const t = r['Topic'] || 'Other'; topics[t] = (topics[t] || 0) + 1; });\n    const top = Object.entries(topics).sort((a, b) => b[1] - a[1])[0][0];\n    return { loc, n, avg, negPct: Math.round(100 * neg / n), top };\n  })\n  .sort((a, b) => a.avg - b.avg)\n  .map(s => `📍 *${s.loc}*: ${s.n} reviews | avg ${s.avg.toFixed(1)}⭐ | ${s.negPct}% negative | top issue: ${s.top}`);\nconst total = rows.length;\nconst overall = rows.reduce((s, r) => s + Number(r['Rating'] || 0), 0) / total;\nconst text = `📊 *Weekly feedback scorecard*\\n${total} reviews, overall ${overall.toFixed(1)}⭐\\n\\n${lines.join('\\n')}\\n\\n(Lowest-rated location first)`;\nreturn [{ json: { chatId: cfg.ownerChatId, text } }];"
+      },
+      "id": "2810ccc6-6a2d-4613-a586-7c68ab5c7062",
+      "name": "Build Scorecard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown",
+          "appendAttribution": false
+        }
+      },
+      "id": "8e077b53-b9de-4262-9ceb-3caef32becbc",
+      "name": "Send to Owner (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        400
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE",
+          "name": "Telegram bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "New Feedback (Airtable)": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Prepare Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini: Score Feedback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini: Score Feedback": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate": {
+      "main": [
+        [
+          {
+            "node": "Save Scores to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Scores to Airtable": {
+      "main": [
+        [
+          {
+            "node": "Needs Alert?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Manager (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Mark Alert Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Monday 8am": {
+      "main": [
+        [
+          {
+            "node": "Config (weekly)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config (weekly)": {
+      "main": [
+        [
+          {
+            "node": "Get Last 7 Days",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Last 7 Days": {
+      "main": [
+        [
+          {
+            "node": "Build Scorecard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Scorecard": {
+      "main": [
+        [
+          {
+            "node": "Send to Owner (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Alert?": {
+      "main": [
+        [
+          {
+            "node": "Alert Manager (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -1,0 +1,13 @@
+Job ID,Customer,Location,Vehicle,Service,Date,Status,Mechanic
+SW-1001,Chidi Okeke,Wuse II,Toyota Corolla 2016,Full wash & interior detail,2026-12-01,Completed,Ifeanyi
+SW-1002,Amaka Eze,Garki,Honda Accord 2018,Oil and filter change,2026-12-02,Completed,Bayo
+SW-1003,Tunde Bello,Lekki,Toyota Camry 2015,Brake pad replacement,2026-12-03,Completed,Sule
+SW-1004,Zainab Lawal,Ikeja,Lexus RX 350 2017,Wheel alignment,2026-12-04,Completed,Ade
+SW-1005,Ifeoma Nwosu,Wuse II,Kia Sportage 2019,AC regas,2026-12-05,Completed,Ade
+SW-1006,Segun Adebayo,Garki,Hyundai Elantra 2020,Engine diagnostics,2026-12-06,Completed,Ade
+SW-1007,Ngozi Uche,Lekki,Toyota Corolla 2016,Full wash & interior detail,2026-12-07,Completed,Ifeanyi
+SW-1008,Musa Ibrahim,Ikeja,Honda Accord 2018,Oil and filter change,2026-12-08,Completed,Ade
+SW-1009,Kemi Ade,Wuse II,Toyota Camry 2015,Brake pad replacement,2026-12-09,Completed,Bayo
+SW-1010,Bola Johnson,Garki,Lexus RX 350 2017,Wheel alignment,2026-12-10,Completed,Ade
+SW-1011,Aliyu Sani,Lekki,Kia Sportage 2019,AC regas,2026-12-11,Completed,Ade
+SW-1012,Grace Okon,Ikeja,Hyundai Elantra 2020,Engine diagnostics,2026-12-12,Completed,Sule
